@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "Client": {
+      "title": "Client",
+      "description": "Forward Diseño client information and hosting details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique client ID" },
+        "name": { "type": "string", "description": "Client or company representative name", "maxLength": 200 },
+        "company": { "type": "string", "description": "Company or business brand name", "maxLength": 200 },
+        "contact": { "type": "string", "description": "Primary contact info", "maxLength": 200 },
+        "email": { "type": "string", "description": "Email address", "maxLength": 200 },
+        "phone": { "type": "string", "description": "Phone or WhatsApp contact", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["activo", "inactivo", "potencial"] },
+        "ourHost": { "type": "boolean", "description": "Whether web hosting is managed by Forward" },
+        "hostProvider": { "type": "string", "description": "Hosting provider or server" },
+        "hostStartDate": { "type": "string", "description": "ISO date string for start of hosting" },
+        "hostPriceARS": { "type": "number", "description": "Annual or periodic hosting fee in ARS" },
+        "notes": { "type": "string", "description": "Additional notes" },
+        "createdAt": { "type": "number", "description": "Timestamp created" },
+        "createdBy": { "type": "string", "description": "Member who created the client" }
+      },
+      "required": ["id", "name"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Design, communication or web development project",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique project ID" },
+        "code": { "type": "string", "description": "Internal project code" },
+        "name": { "type": "string", "description": "Project title", "maxLength": 300 },
+        "clientId": { "type": "string", "description": "Associated client ID" },
+        "clientName": { "type": "string", "description": "Client name snapshot" },
+        "type": { "type": "string", "enum": ["puntual", "mantenimiento", "hibrido"] },
+        "status": { "type": "string", "enum": ["en_progreso", "pausado", "finalizado", "cancelado"] },
+        "monthlyFeeARS": { "type": "number", "description": "Monthly fee in ARS for retainers" },
+        "totalAmountARS": { "type": "number", "description": "Total agreed project cost in ARS" },
+        "paidAmountARS": { "type": "number", "description": "Cumulative amount paid in ARS" },
+        "paymentMethod": { "type": "string", "description": "Payment channel" },
+        "startDate": { "type": "string", "description": "ISO date for project kickoff" },
+        "deliveryDate": { "type": "string", "description": "Target delivery date" },
+        "notes": { "type": "string", "description": "Project remarks and brief" },
+        "createdAt": { "type": "number", "description": "Timestamp created" }
+      },
+      "required": ["id", "name", "clientId", "type", "status"]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "Formal budget proposal issued in ARS",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique budget ID" },
+        "number": { "type": "string", "description": "Human-friendly budget reference number" },
+        "clientId": { "type": "string", "description": "Target client ID" },
+        "clientName": { "type": "string", "description": "Target client name" },
+        "title": { "type": "string", "description": "Proposal scope title", "maxLength": 300 },
+        "date": { "type": "string", "description": "Issue date" },
+        "validUntilDate": { "type": "string", "description": "Expiration date" },
+        "projectType": { "type": "string", "enum": ["puntual", "mantenimiento", "hibrido"] },
+        "subtotal": { "type": "number", "description": "Calculated subtotal in ARS" },
+        "discountPercentage": { "type": "number", "description": "Discount percentage if applicable" },
+        "total": { "type": "number", "description": "Final total in ARS" },
+        "status": { "type": "string", "enum": ["borrador", "enviado", "aprobado", "rechazado"] },
+        "bankAccountId": { "type": "string", "description": "Designated bank account (studio or member)" },
+        "createdAt": { "type": "number", "description": "Timestamp created" }
+      },
+      "required": ["id", "number", "clientId", "title", "total", "status"]
+    },
+    "PostIt": {
+      "title": "PostIt",
+      "description": "Sticky note on the collaborative whiteboard",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique note ID" },
+        "content": { "type": "string", "description": "Text content of note", "maxLength": 2000 },
+        "color": { "type": "string", "description": "Card background color hex" },
+        "authorId": { "type": "string", "description": "Member ID of creator" },
+        "authorName": { "type": "string", "description": "Name of author" },
+        "pinned": { "type": "boolean", "description": "Whether pinned to top" },
+        "createdAt": { "type": "number", "description": "Timestamp created" }
+      },
+      "required": ["id", "content", "authorId"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Studio operational expense",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique expense ID" },
+        "title": { "type": "string", "description": "Expense item description", "maxLength": 300 },
+        "amountARS": { "type": "number", "description": "Amount in ARS" },
+        "category": { "type": "string", "description": "Expense category" },
+        "date": { "type": "string", "description": "Date occurred" },
+        "paidByMemberId": { "type": "string", "description": "Member who made payment" }
+      },
+      "required": ["id", "title", "amountARS"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Activity history tracking log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique log entry ID" },
+        "action": { "type": "string", "description": "Action performed" },
+        "details": { "type": "string", "description": "Details description" },
+        "memberId": { "type": "string", "description": "Member who triggered the action" },
+        "timestamp": { "type": "number", "description": "Timestamp of action" }
+      },
+      "required": ["id", "action", "timestamp"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Forward Diseño team member profile and credentials",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique member identifier" },
+        "name": { "type": "string", "description": "Full name" },
+        "role": { "type": "string", "description": "Specialty / role" },
+        "email": { "type": "string", "description": "Email address" },
+        "avatarColor": { "type": "string", "description": "Color hex code" },
+        "initials": { "type": "string", "description": "Initials (e.g. FM, WM)" }
+      },
+      "required": ["id", "name", "role", "email"]
+    },
+    "ActivePresence": {
+      "title": "ActivePresence",
+      "description": "Real-time presence and active editing signal for studio members",
+      "type": "object",
+      "properties": {
+        "tabId": { "type": "string", "description": "Unique browser tab instance" },
+        "memberId": { "type": "string", "description": "Team member ID" },
+        "memberName": { "type": "string", "description": "Team member name" },
+        "memberInitials": { "type": "string", "description": "Member initials" },
+        "memberColor": { "type": "string", "description": "Member color" },
+        "currentView": { "type": "string", "description": "Tab/view currently open" },
+        "editingItemId": { "type": "string", "description": "ID of resource currently editing" },
+        "lastHeartbeat": { "type": "number", "description": "Unix timestamp of last heartbeat" }
+      },
+      "required": ["tabId", "memberId", "lastHeartbeat"]
+    },
+    "StudioSettings": {
+      "title": "StudioSettings",
+      "description": "Global studio bank accounts and configuration",
+      "type": "object",
+      "properties": {
+        "bank": { "type": "string", "description": "Bank name" },
+        "accountHolder": { "type": "string", "description": "Account holder name" },
+        "cbu": { "type": "string", "description": "22-digit CBU/CVU" },
+        "alias": { "type": "string", "description": "Bank alias" },
+        "cuit": { "type": "string", "description": "CUIT / Tax ID" }
+      },
+      "required": ["bank", "accountHolder", "cbu", "alias", "cuit"]
+    }
+  },
+  "firestore": {
+    "/clients/{clientId}": {
+      "schema": "Client",
+      "description": "Clients managed by Forward Diseño"
+    },
+    "/projects/{projectId}": {
+      "schema": "Project",
+      "description": "Projects and retainer contracts"
+    },
+    "/budgets/{budgetId}": {
+      "schema": "Budget",
+      "description": "Price quotes and formal budgets in ARS"
+    },
+    "/postits/{postItId}": {
+      "schema": "PostIt",
+      "description": "Whiteboard sticky notes for team communication"
+    },
+    "/expenses/{expenseId}": {
+      "schema": "Expense",
+      "description": "Operational expenses of Forward Diseño"
+    },
+    "/audit_logs/{auditLogId}": {
+      "schema": "AuditLog",
+      "description": "Audit trails for actions within the dashboard"
+    },
+    "/team/{memberId}": {
+      "schema": "TeamMember",
+      "description": "Profiles of team members"
+    },
+    "/presences/{tabId}": {
+      "schema": "ActivePresence",
+      "description": "Real-time presence tracking across tabs and windows"
+    },
+    "/settings/{settingId}": {
+      "schema": "StudioSettings",
+      "description": "Global settings and bank account details"
+    }
+  }
+}

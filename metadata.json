@@ -1,0 +1,8 @@
+{
+  "name": "FWD-  Estudio de Diseño \u0026 Comunicación",
+  "description": "Dashboard integral de Forward Diseño (FWD) para gestión de clientes, proyectos, presupuestos en ARS, notas de equipo y presencia en tiempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

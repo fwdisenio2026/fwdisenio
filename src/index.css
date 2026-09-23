@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --color-fwd: #e58e26;
+    --color-fwd-dark: #c87515;
+    --color-fwd-light: #f59e0b;
+    --color-unke: #e58e26;
+    --color-unke-dark: #c87515;
+    --color-unke-light: #f59e0b;
+    --color-unke-surface: #1e1e1e;
+    --color-gray-unke: #777777;
+    --bg-main: #141414;
+    --bg-card: #202020;
+    --bg-card-subtle: #272727;
+    --border-card: rgba(119, 119, 119, 0.18);
+  }
+
+  .dark {
+    --color-fwd: #e58e26;
+    --color-fwd-dark: #c87515;
+    --color-fwd-light: #f59e0b;
+    --color-unke: #e58e26;
+    --color-unke-dark: #c87515;
+    --color-unke-light: #f59e0b;
+    --color-unke-surface: #181818;
+    --color-gray-unke: #888888;
+    --bg-main: #121212;
+    --bg-card: #1e1e1e;
+    --bg-card-subtle: #262626;
+    --border-card: rgba(119, 119, 119, 0.16);
+  }
+}
+
+body {
+  background-color: #141414;
+  color: #ffffff;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(119, 119, 119, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(229, 142, 38, 0.7);
+}
+
+/* Print styles for budget */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-budget-container,
+  #printable-budget-container * {
+    visibility: visible;
+  }
+  #printable-budget-container {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 20px;
+    background: white !important;
+    color: black !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
