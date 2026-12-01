@@ -148,3 +148,35 @@ export function getDeadlineBadge(deliveryDate: string, status?: string): {
 export function generateId(prefix: string = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
 }
+
+// Local date formatting (YYYY-MM-DD) avoiding UTC timezone shifts
+export function getLocalDateStr(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+// Local month formatting (YYYY-MM) avoiding UTC timezone shifts
+export function getLocalMonthStr(date: Date = new Date()): string {
+  return getLocalDateStr(date).slice(0, 7);
+}
+
+// Normalizes an ISO timestamp or YYYY-MM-DD string into local YYYY-MM-DD
+export function toLocalDateStr(dateOrIso?: string | null): string {
+  if (!dateOrIso) return '';
+  const trimmed = dateOrIso.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}$/.test(trimmed)) return `${trimmed}-01`;
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    return getLocalDateStr(parsed);
+  }
+  return trimmed.slice(0, 10);
+}
+
+// Normalizes an ISO timestamp or YYYY-MM-DD string into local YYYY-MM
+export function toLocalMonthStr(dateOrIso?: string | null): string {
+  const localDate = toLocalDateStr(dateOrIso);
+  return localDate ? localDate.slice(0, 7) : '';
+}

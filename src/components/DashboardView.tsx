@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useStudio } from '../context/StudioContext';
 import { PostItColor } from '../types';
-import { formatARS, formatDateAR, getDeadlineBadge } from '../utils/currency';
+import { formatARS, formatDateAR, getDeadlineBadge, getLocalMonthStr, toLocalDateStr, toLocalMonthStr } from '../utils/currency';
 import {
   FolderKanban,
   Repeat,
@@ -61,7 +61,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const currentYear = new Date().getFullYear();
   const currentDate = new Date();
   const currentDay = currentDate.getDate();
-  const globalCurrentMonthStr = new Date().toISOString().slice(0, 7); // e.g. "2026-08"
+  const globalCurrentMonthStr = getLocalMonthStr(); // e.g. "2026-11"
   
   const upcomingRenewals = clients.filter(c => {
     if (!c.ourHost || !c.hostStartDate) return false;
@@ -114,19 +114,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Total Pending Collection (ARS)
   const pendingCollection = projects.reduce((acc, curr) => {
-    if (curr.type === 'proyecto') {
-      return acc + Math.max(0, curr.totalAmount - curr.paidAmount);
+    if (curr.type === 'proyecto' || curr.type === 'hibrido') {
+      return acc + Math.max(0, (Number(curr.totalAmount) || 0) - (Number(curr.paidAmount) || 0));
     } else {
-      const currentMonth = new Date().toISOString().slice(0, 7);
-      if (curr.lastMonthlyPaymentDate !== currentMonth) {
-        return acc + curr.totalAmount;
+      if (curr.lastMonthlyPaymentDate !== globalCurrentMonthStr) {
+        const partialPaid =
+          curr.paidAmount > 0 && curr.paidAmount < curr.totalAmount ? Number(curr.paidAmount) : 0;
+        return acc + Math.max(0, (Number(curr.totalAmount) || 0) - partialPaid);
       }
       return acc;
     }
   }, 0);
 
   // Month selection for Income view (defaults to current month YYYY-MM)
-  const currentMonthStr = new Date().toISOString().slice(0, 7); // e.g. "2026-08"
+  const currentMonthStr = globalCurrentMonthStr;
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
 
@@ -142,8 +143,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }).slice(0, 6);
 
   // REAL MONTHLY REVENUE CALCULATION FOR A GIVEN MONTH:
-  // 1) Punctual project payments recorded with payment date in this month
-  // 2) Retainer fees that were marked as paid for this month (lastMonthlyPaymentDate === month or paymentsHistory recorded in this month)
+  // Includes full AND partial payments actually collected in `monthStr`:
+  // 1) Punctual & hybrid project payments (paymentsHistory in this month + any unrecorded paidAmount updated in this month)
+  // 2) Retainer fees marked as paid for this month or with partial/full payments recorded in this month
   const calculateMonthIncome = (monthStr: string) => {
     let punctualCollected = 0;
     let retainersCollected = 0;
@@ -152,58 +154,146 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       projectCode: string;
       projectTitle: string;
       clientName: string;
-      type: 'proyecto' | 'mantenimiento';
+      type: 'proyecto' | 'mantenimiento' | 'hibrido';
       amount: number;
       date: string;
       method: string;
     }> = [];
 
     projects.forEach(p => {
-      if (p.type === 'proyecto') {
-        // Look into payment history records matching this month
-        const monthlyRecords = (p.paymentsHistory || []).filter(r => r.date && r.date.startsWith(monthStr));
+      const history = p.paymentsHistory || [];
+      const monthlyRecords = history.filter(
+        r => toLocalMonthStr(r.date) === monthStr && (Number(r.amount) || 0) > 0
+      );
+      const totalRecordedInHistory = history.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+      const paidAmountNum = Number(p.paidAmount) || 0;
+      const unrecordedPaid = Math.max(0, paidAmountNum - totalRecordedInHistory);
+      const unrecordedMonth =
+        toLocalMonthStr(p.updatedAt) ||
+        toLocalMonthStr(p.startDate) ||
+        toLocalMonthStr(p.createdAt);
+      const unrecordedDate =
+        toLocalDateStr(p.updatedAt) ||
+        toLocalDateStr(p.startDate) ||
+        toLocalDateStr(p.createdAt) ||
+        `${monthStr}-01`;
+
+      if (p.type === 'proyecto' || p.type === 'hibrido') {
+        monthlyRecords.forEach(r => {
+          const amt = Number(r.amount) || 0;
+          punctualCollected += amt;
+          paymentItems.push({
+            id: r.id || `${p.id}-${r.date}`,
+            projectCode: p.code,
+            projectTitle: p.title,
+            clientName: p.clientName,
+            type: p.type,
+            amount: amt,
+            date: toLocalDateStr(r.date) || r.date,
+            method: r.method || 'Transferencia',
+          });
+        });
+
+        // Fallback if partial or full paidAmount was edited directly without an entry in paymentsHistory
+        if (unrecordedPaid > 0 && unrecordedMonth === monthStr) {
+          punctualCollected += unrecordedPaid;
+          paymentItems.push({
+            id: `${p.id}-unrec-${monthStr}`,
+            projectCode: p.code,
+            projectTitle: p.title,
+            clientName: p.clientName,
+            type: p.type,
+            amount: unrecordedPaid,
+            date: unrecordedDate,
+            method:
+              paidAmountNum < (Number(p.totalAmount) || 0)
+                ? 'Pago Parcial'
+                : 'Pago Registrado',
+          });
+        }
+
+        // If hybrid project was marked paid via the monthly retainer toggle with no punctual paidAmount
+        if (
+          p.type === 'hibrido' &&
+          p.lastMonthlyPaymentDate === monthStr &&
+          monthlyRecords.length === 0 &&
+          paidAmountNum === 0
+        ) {
+          const retAmt = Number(p.totalAmount) || 0;
+          if (retAmt > 0) {
+            retainersCollected += retAmt;
+            paymentItems.push({
+              id: `${p.id}-ret-${monthStr}`,
+              projectCode: p.code,
+              projectTitle: p.title,
+              clientName: p.clientName,
+              type: 'hibrido',
+              amount: retAmt,
+              date: `${monthStr}-${String(p.monthlyBillingDay || 5).padStart(2, '0')}`,
+              method: 'Abono Mensual',
+            });
+          }
+        }
+      } else if (p.type === 'mantenimiento') {
         if (monthlyRecords.length > 0) {
           monthlyRecords.forEach(r => {
-            punctualCollected += r.amount;
+            const amt = Number(r.amount) || 0;
+            retainersCollected += amt;
             paymentItems.push({
               id: r.id || `${p.id}-${r.date}`,
               projectCode: p.code,
               projectTitle: p.title,
               clientName: p.clientName,
-              type: 'proyecto',
-              amount: r.amount,
-              date: r.date,
-              method: r.method || 'Transferencia',
+              type: 'mantenimiento',
+              amount: amt,
+              date: toLocalDateStr(r.date) || r.date,
+              method: r.method || 'Abono Mensual',
             });
           });
-        } else if (p.startDate && p.startDate.startsWith(monthStr) && p.paidAmount > 0 && (!p.paymentsHistory || p.paymentsHistory.length === 0)) {
-          // Fallback if project was created in this month with initial paidAmount without explicit history
-          punctualCollected += p.paidAmount;
-          paymentItems.push({
-            id: `${p.id}-init`,
-            projectCode: p.code,
-            projectTitle: p.title,
-            clientName: p.clientName,
-            type: 'proyecto',
-            amount: p.paidAmount,
-            date: p.startDate,
-            method: 'Pago Inicial',
-          });
-        }
-      } else if (p.type === 'mantenimiento') {
-        // If retainer is paid for this month
-        const hasSpecificHistory = (p.paymentsHistory || []).some(r => r.date && r.date.startsWith(monthStr));
-        if (p.lastMonthlyPaymentDate === monthStr || hasSpecificHistory) {
-          retainersCollected += (p.totalAmount || 0);
+
+          if (unrecordedPaid > 0 && unrecordedMonth === monthStr) {
+            retainersCollected += unrecordedPaid;
+            paymentItems.push({
+              id: `${p.id}-unrec-${monthStr}`,
+              projectCode: p.code,
+              projectTitle: p.title,
+              clientName: p.clientName,
+              type: 'mantenimiento',
+              amount: unrecordedPaid,
+              date: unrecordedDate,
+              method:
+                paidAmountNum < (Number(p.totalAmount) || 0)
+                  ? 'Pago Parcial Abono'
+                  : 'Abono Mensual',
+            });
+          }
+        } else if (p.lastMonthlyPaymentDate === monthStr) {
+          const retAmt = Number(p.totalAmount) || 0;
+          retainersCollected += retAmt;
           paymentItems.push({
             id: `${p.id}-${monthStr}`,
             projectCode: p.code,
             projectTitle: p.title,
             clientName: p.clientName,
             type: 'mantenimiento',
-            amount: p.totalAmount || 0,
+            amount: retAmt,
             date: `${monthStr}-${String(p.monthlyBillingDay || 5).padStart(2, '0')}`,
             method: 'Abono Mensual',
+          });
+        } else if (unrecordedPaid > 0 && unrecordedMonth === monthStr) {
+          retainersCollected += unrecordedPaid;
+          paymentItems.push({
+            id: `${p.id}-unrec-${monthStr}`,
+            projectCode: p.code,
+            projectTitle: p.title,
+            clientName: p.clientName,
+            type: 'mantenimiento',
+            amount: unrecordedPaid,
+            date: unrecordedDate,
+            method:
+              paidAmountNum < (Number(p.totalAmount) || 0)
+                ? 'Pago Parcial Abono'
+                : 'Abono Mensual',
           });
         }
       }
@@ -223,8 +313,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Generate list of previous 12 months for historical archive
   const monthlyArchiveList = Array.from({ length: 12 }, (_, i) => {
     const d = new Date();
+    d.setDate(1);
     d.setMonth(d.getMonth() - i);
-    const mStr = d.toISOString().slice(0, 7);
+    const mStr = getLocalMonthStr(d);
     const data = calculateMonthIncome(mStr);
     const monthName = d.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
     return {
@@ -1173,10 +1264,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                   className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${
                                     item.type === 'mantenimiento'
                                       ? 'bg-teal-950 text-teal-300 border border-teal-800'
+                                      : item.type === 'hibrido'
+                                      ? 'bg-cyan-950 text-cyan-300 border border-cyan-800'
                                       : 'bg-sky-950 text-sky-300 border border-sky-800'
                                   }`}
                                 >
-                                  {item.type === 'mantenimiento' ? 'Abono' : 'Proyecto'}
+                                  {item.type === 'mantenimiento'
+                                    ? 'Abono'
+                                    : item.type === 'hibrido'
+                                    ? 'Híbrido'
+                                    : 'Proyecto'}
                                 </span>
                               </div>
                               <div className="text-[11px] text-[#888888] truncate">

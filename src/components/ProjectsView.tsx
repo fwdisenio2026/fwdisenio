@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStudio } from '../context/StudioContext';
 import { Project, ProjectStatus, ProjectType, PaymentStatus, Deliverable } from '../types';
-import { formatARS, formatDateAR, getDeadlineBadge, generateId, parseARS, formatAmountInput } from '../utils/currency';
+import { formatARS, formatDateAR, getDeadlineBadge, generateId, parseARS, formatAmountInput, getLocalDateStr, toLocalDateStr } from '../utils/currency';
 import {
   FolderKanban,
   Plus,
@@ -98,7 +98,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [formTotalAmount, setFormTotalAmount] = useState<string>('0');
   const [formPaidAmount, setFormPaidAmount] = useState<string>('0');
   const [formMonthlyBillingDay, setFormMonthlyBillingDay] = useState<number>(15);
-  const [formStartDate, setFormStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formStartDate, setFormStartDate] = useState(getLocalDateStr());
   const [formDeliveryDate, setFormDeliveryDate] = useState('');
   const [formTags, setFormTags] = useState<string>('');
   const [formDeliverables, setFormDeliverables] = useState<Deliverable[]>([]);
@@ -140,11 +140,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setFormTotalAmount('');
     setFormPaidAmount('0');
     setFormMonthlyBillingDay(15);
-    setFormStartDate(new Date().toISOString().split('T')[0]);
+    setFormStartDate(getLocalDateStr());
 
     const defaultDelivery = new Date();
     defaultDelivery.setDate(defaultDelivery.getDate() + 14);
-    setFormDeliveryDate(defaultDelivery.toISOString().split('T')[0]);
+    setFormDeliveryDate(getLocalDateStr(defaultDelivery));
     setFormTags('Branding, Digital');
     setFormDeliverables([
       { id: generateId('del'), title: 'Reunión de briefing y moodboard', done: false },
@@ -224,6 +224,77 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       .filter(Boolean);
 
     if (editingProject) {
+      const previousHistory = editingProject.paymentsHistory || [];
+      const previousPaid = Number(editingProject.paidAmount) || 0;
+      const recordedHistoryTotal = previousHistory.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+      let nextHistory = [...previousHistory];
+
+      if (paidAmount <= 0) {
+        nextHistory = [];
+      } else if (paidAmount > previousPaid) {
+        if (previousPaid > recordedHistoryTotal) {
+          nextHistory.push({
+            id: generateId('pay'),
+            date: editingProject.startDate || getLocalDateStr(),
+            amount: previousPaid - recordedHistoryTotal,
+            method: 'Registro Previo',
+            notes: 'Saldo cobrado previo sin detalle en historial',
+            recordedBy: currentUser.name,
+          });
+        }
+        const delta = paidAmount - Math.max(previousPaid, recordedHistoryTotal);
+        if (delta > 0) {
+          nextHistory = [
+            {
+              id: generateId('pay'),
+              date: getLocalDateStr(),
+              amount: delta,
+              method: 'Registro Manual',
+              notes:
+                totalAmount > 0 && paidAmount >= totalAmount
+                  ? 'Pago completo / saldo cancelado'
+                  : 'Pago parcial registrado',
+              recordedBy: currentUser.name,
+            },
+            ...nextHistory,
+          ];
+        }
+      } else if (paidAmount > recordedHistoryTotal) {
+        nextHistory = [
+          {
+            id: generateId('pay'),
+            date:
+              toLocalDateStr(editingProject.updatedAt) ||
+              editingProject.startDate ||
+              getLocalDateStr(),
+            amount: paidAmount - recordedHistoryTotal,
+            method: 'Registro Manual',
+            notes:
+              totalAmount > 0 && paidAmount >= totalAmount
+                ? 'Pago completo registrado'
+                : 'Pago parcial registrado',
+            recordedBy: currentUser.name,
+          },
+          ...nextHistory,
+        ];
+      } else if (paidAmount < recordedHistoryTotal) {
+        let remainingToKeep = paidAmount;
+        const chronological = [...previousHistory].reverse();
+        const trimmed: typeof previousHistory = [];
+        for (const rec of chronological) {
+          if (remainingToKeep <= 0) break;
+          const recAmt = Number(rec.amount) || 0;
+          if (recAmt <= remainingToKeep) {
+            trimmed.push(rec);
+            remainingToKeep -= recAmt;
+          } else {
+            trimmed.push({ ...rec, amount: remainingToKeep });
+            remainingToKeep = 0;
+          }
+        }
+        nextHistory = trimmed.reverse();
+      }
+
       updateProject(editingProject.id, {
         title: formTitle,
         description: formDescription,
@@ -242,6 +313,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         deliveryDate: formDeliveryDate,
         tags,
         deliverables: formDeliverables,
+        paymentsHistory: nextHistory,
       });
     } else {
       addProject({
@@ -318,7 +390,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     if (!project) return;
     setPaymentModalProjectId(projectId);
     const remaining = Math.max(0, project.totalAmount - project.paidAmount);
-    setPaymentAmountInput(String(remaining));
+    setPaymentAmountInput(remaining > 0 ? formatAmountInput(remaining) : '');
     setPaymentNotes('');
   };
 
@@ -1099,7 +1171,21 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <input
                     type="text"
                     value={formPaidAmount}
-                    onChange={e => setFormPaidAmount(formatAmountInput(e.target.value))}
+                    onChange={e => {
+                      const formatted = formatAmountInput(e.target.value);
+                      setFormPaidAmount(formatted);
+                      const parsedPaid = parseARS(formatted);
+                      const parsedTotal = parseARS(formTotalAmount);
+                      if (formType !== 'mantenimiento') {
+                        if (parsedTotal > 0 && parsedPaid >= parsedTotal) {
+                          setFormPaymentStatus('pagado');
+                        } else if (parsedPaid > 0) {
+                          setFormPaymentStatus('parcial');
+                        } else if (formPaymentStatus === 'pagado' || formPaymentStatus === 'parcial') {
+                          setFormPaymentStatus('pendiente');
+                        }
+                      }
+                    }}
                     placeholder="Ej: 200.000"
                     className="w-full bg-[#141414] border border-[#777777]/30 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#e58e26]"
                   />

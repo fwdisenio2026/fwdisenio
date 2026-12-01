@@ -4,6 +4,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
   signOut,
   User,
 } from 'firebase/auth';
@@ -33,7 +34,7 @@ import {
   saveToStorage,
   STORAGE_KEYS,
 } from '../services/storage';
-import { generateId } from '../utils/currency';
+import { generateId, getLocalDateStr, getLocalMonthStr } from '../utils/currency';
 import { playUserJoinedSound } from '../utils/audio';
 import { FirestoreService } from '../services/firestoreService';
 
@@ -52,6 +53,7 @@ interface StudioContextType {
   authLoading: boolean;
   loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
   loginWithEmail: (email: string, passwordInput: string) => Promise<{ success: boolean; error?: string }>;
+  resetPassword: (email: string) => Promise<{ success: boolean; error?: string }>;
   login: (memberId: string, passwordInput: string) => { success: boolean; error?: string };
   logout: () => Promise<void>;
   inactivityLoggedOut: boolean;
@@ -498,19 +500,18 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => clearTimeout(timer);
   }, [connectionToast]);
 
-  // Firebase Auth: Google Login
+  // Firebase Auth: Google Login - Strictly for fwdisenio@gmail.com
   const loginWithGoogle = useCallback(async () => {
     try {
       const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
+      provider.setCustomParameters({
+        prompt: 'select_account',
+        login_hint: 'fwdisenio@gmail.com',
+      });
       const cred = await signInWithPopup(auth, provider);
-      const email = cred.user.email?.toLowerCase() || '';
+      const email = cred.user.email?.toLowerCase().trim() || '';
 
-      const isAuthorized =
-        email === 'fwdisenio@gmail.com' ||
-        team.some(m => m.email?.toLowerCase() === email);
-
-      if (!isAuthorized) {
+      if (email !== 'fwdisenio@gmail.com') {
         await signOut(auth);
         return {
           success: false,
@@ -518,13 +519,20 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
 
+      setCurrentUserId('member_fwd');
+      saveToStorage(STORAGE_KEYS.CURRENT_USER_ID, 'member_fwd');
       setIsAuthenticated(true);
       saveToStorage(STORAGE_KEYS.AUTH_SESSION, true);
       setInactivityLoggedOut(false);
       setActiveTab('dashboard');
       return { success: true };
     } catch (err: any) {
-      console.error('Error al iniciar sesión con Google:', err);
+      if (
+        err.code !== 'auth/popup-closed-by-user' &&
+        err.code !== 'auth/cancelled-popup-request'
+      ) {
+        console.warn('Aviso al iniciar sesión con Google:', err?.code || err?.message);
+      }
       let message = 'No se pudo iniciar sesión con Google.';
       if (err.code === 'auth/popup-closed-by-user') {
         message = 'La ventana de inicio de sesión de Google fue cerrada antes de completar.';
@@ -532,18 +540,22 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         message = 'El navegador bloqueó la ventana emergente de Google. Habilitá popups para este sitio.';
       } else if (err.code === 'auth/cancelled-popup-request') {
         message = 'Operación cancelada.';
+      } else if (err.code === 'auth/unauthorized-domain') {
+        message = `El dominio actual (${window.location.hostname}) no está autorizado en Firebase Authentication > Settings > Authorized domains.`;
+      } else if (err.code === 'auth/operation-not-allowed') {
+        message = 'El proveedor de Google no está habilitado en Firebase Authentication.';
       } else if (err.message) {
         message = err.message;
       }
       return { success: false, error: message };
     }
-  }, [team]);
+  }, []);
 
   // Firebase Auth: Email & Password Login - Strictly for fwdisenio@gmail.com
   const loginWithEmail = useCallback(async (emailInput: string, passwordInput: string) => {
     try {
       const email = emailInput.trim().toLowerCase();
-      const pass = passwordInput.trim();
+      const pass = passwordInput;
       if (!email || !pass) {
         return { success: false, error: 'Por favor completá correo y contraseña.' };
       }
@@ -574,10 +586,20 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setActiveTab('dashboard');
       return { success: true };
     } catch (err: any) {
-      console.error('Error al iniciar sesión con correo:', err);
+      const expectedAuthCodes = new Set([
+        'auth/wrong-password',
+        'auth/invalid-credential',
+        'auth/user-not-found',
+        'auth/invalid-email',
+        'auth/too-many-requests',
+      ]);
+      if (!expectedAuthCodes.has(err?.code)) {
+        console.warn('Aviso al iniciar sesión con correo:', err?.code || err?.message);
+      }
       let message = 'No se pudo iniciar sesión.';
       if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        message = 'Contraseña o credencial incorrecta. Verificá los datos ingresados.';
+        message =
+          'Contraseña o credencial incorrecta para fwdisenio@gmail.com. Verificá los datos o usá "Restablecer contraseña".';
       } else if (err.code === 'auth/user-not-found') {
         message = 'No se encontró un usuario con ese correo electrónico en Firebase.';
       } else if (err.code === 'auth/too-many-requests') {
@@ -590,6 +612,30 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         message = err.message;
       }
       return { success: false, error: message };
+    }
+  }, []);
+
+  // Firebase Auth: Password Reset for fwdisenio@gmail.com
+  const resetPassword = useCallback(async (emailInput: string) => {
+    try {
+      const email = emailInput.trim().toLowerCase();
+      if (email !== 'fwdisenio@gmail.com') {
+        return {
+          success: false,
+          error: 'Solo se puede restablecer la contraseña de la cuenta autorizada (fwdisenio@gmail.com).',
+        };
+      }
+      await sendPasswordResetEmail(auth, email);
+      return { success: true };
+    } catch (err: any) {
+      console.warn('Aviso al enviar recuperación de contraseña:', err?.code || err?.message);
+      return {
+        success: false,
+        error:
+          err?.code === 'auth/too-many-requests'
+            ? 'Demasiados envíos recientes. Aguardá unos minutos antes de reintentar.'
+            : 'No se pudo enviar el correo de recuperación. Verificá la configuración de Firebase.',
+      };
     }
   }, []);
 
@@ -920,17 +966,26 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const p = projects.find(proj => proj.id === projectId);
     if (!p) return;
 
-    const newPaid = p.paidAmount + amount;
+    const newPaid = (Number(p.paidAmount) || 0) + amount;
+    const todayStr = getLocalDateStr();
+    const currentMonth = getLocalMonthStr();
     const newRecord = {
       id: generateId('pay'),
-      date: new Date().toISOString().split('T')[0],
+      date: todayStr,
       amount,
       method,
       notes: notes || '',
       recordedBy: currentUser.name,
     };
+    const isCompleted = p.totalAmount > 0 ? newPaid >= p.totalAmount : true;
     const newStatus =
-      newPaid >= p.totalAmount
+      p.type === 'mantenimiento'
+        ? isCompleted
+          ? 'al_dia'
+          : newPaid > 0
+          ? 'parcial'
+          : p.paymentStatus
+        : isCompleted
         ? 'pagado'
         : newPaid > 0
         ? 'parcial'
@@ -940,6 +995,10 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ...p,
       paidAmount: newPaid,
       paymentStatus: newStatus as Project['paymentStatus'],
+      lastMonthlyPaymentDate:
+        p.type === 'mantenimiento' && isCompleted
+          ? currentMonth
+          : p.lastMonthlyPaymentDate,
       paymentsHistory: [newRecord, ...(p.paymentsHistory || [])],
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser.name,
@@ -1093,7 +1152,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const delivery = new Date();
     delivery.setDate(delivery.getDate() + 30);
-    const deliveryDate = delivery.toISOString().split('T')[0];
+    const deliveryDate = getLocalDateStr(delivery);
 
     const year = new Date().getFullYear();
     const count = projects.length + 1;
@@ -1112,7 +1171,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       totalAmount: budget.totalAmount,
       paidAmount: 0,
       monthlyBillingDay: budget.projectType === 'mantenimiento' || budget.projectType === 'hibrido' ? 5 : undefined,
-      startDate: new Date().toISOString().split('T')[0],
+      startDate: getLocalDateStr(),
       deliveryDate,
       tags: [
         budget.projectType === 'mantenimiento'
@@ -1336,6 +1395,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         authLoading,
         loginWithGoogle,
         loginWithEmail,
+        resetPassword,
         login,
         logout,
         inactivityLoggedOut,

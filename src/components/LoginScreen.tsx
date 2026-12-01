@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { useStudio } from '../context/StudioContext';
 import { UnkeLogo } from './UnkeLogo';
 import { ParticleBackground } from './ParticleBackground';
-import { Lock, Mail, ArrowRight, AlertCircle, ShieldCheck, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Lock, Mail, ArrowRight, AlertCircle, ShieldCheck, Eye, EyeOff, Loader2, CheckCircle2 } from 'lucide-react';
 
 export const LoginScreen: React.FC = () => {
   const {
+    loginWithGoogle,
     loginWithEmail,
+    resetPassword,
     inactivityLoggedOut,
     clearInactivityNotice,
   } = useStudio();
@@ -15,17 +17,39 @@ export const LoginScreen: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+
+  const handleGoogleLogin = async () => {
+    setIsGoogleLoading(true);
+    setError(null);
+    setResetNotice(null);
+    clearInactivityNotice();
+
+    try {
+      const res = await loginWithGoogle();
+      if (!res.success) {
+        setError(res.error || 'No se pudo iniciar sesión con Google.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Error inesperado al iniciar sesión con Google.');
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password.trim()) {
+    if (!email.trim() || !password) {
       setError('Por favor completá tu correo y contraseña.');
       return;
     }
 
     setIsLoading(true);
     setError(null);
+    setResetNotice(null);
     clearInactivityNotice();
 
     try {
@@ -37,6 +61,24 @@ export const LoginScreen: React.FC = () => {
       setError(err?.message || 'Error inesperado al iniciar sesión');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setError(null);
+    setResetNotice(null);
+    setIsResetting(true);
+    try {
+      const res = await resetPassword(email);
+      if (res.success) {
+        setResetNotice(
+          'Te enviamos un enlace para restablecer la contraseña a fwdisenio@gmail.com. Revisá tu bandeja de entrada o spam.'
+        );
+      } else {
+        setError(res.error || 'No se pudo enviar el correo de recuperación.');
+      }
+    } finally {
+      setIsResetting(false);
     }
   };
 
@@ -85,6 +127,52 @@ export const LoginScreen: React.FC = () => {
                 fwdisenio@gmail.com
               </p>
             </div>
+          </div>
+
+          {/* Primary Google Sign-In Button */}
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            disabled={isGoogleLoading || isLoading || isResetting}
+            className="w-full py-3 px-4 bg-white hover:bg-slate-100 disabled:opacity-50 text-[#141414] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2.5 transition-all shadow-lg active:scale-[0.99] cursor-pointer"
+          >
+            {isGoogleLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-[#141414]" />
+                <span>Conectando con Google...</span>
+              </>
+            ) : (
+              <>
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>Ingresar con Google (fwdisenio@gmail.com)</span>
+              </>
+            )}
+          </button>
+
+          {/* Divider */}
+          <div className="relative flex items-center py-0.5">
+            <div className="flex-grow border-t border-[#777777]/25" />
+            <span className="shrink mx-3 text-[11px] text-[#777777] uppercase tracking-wider font-semibold">
+              o con correo y contraseña
+            </span>
+            <div className="flex-grow border-t border-[#777777]/25" />
           </div>
 
           {/* Email & Password Form */}
@@ -154,9 +242,16 @@ export const LoginScreen: React.FC = () => {
               </div>
             )}
 
+            {resetNotice && (
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                <span>{resetNotice}</span>
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={isLoading || isResetting}
               className="w-full py-2.5 px-4 bg-[#e58e26] hover:bg-[#c87515] disabled:opacity-50 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center space-x-2 transition-all shadow-lg hover:shadow-[#e58e26]/25 active:scale-[0.99] cursor-pointer mt-2"
             >
               {isLoading ? (
@@ -171,6 +266,17 @@ export const LoginScreen: React.FC = () => {
                 </>
               )}
             </button>
+
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={handleResetPassword}
+                disabled={isLoading || isResetting}
+                className="text-[11px] text-[#888888] hover:text-[#e58e26] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isResetting ? 'Enviando correo de recuperación...' : '¿Olvidaste tu contraseña? Restablecer contraseña'}
+              </button>
+            </div>
           </form>
         </div>
 
