@@ -35,6 +35,12 @@ import {
   STORAGE_KEYS,
 } from '../services/storage';
 import { generateId, getLocalDateStr, getLocalMonthStr } from '../utils/currency';
+import {
+  formatMonthShortAR,
+  getProjectPaidMonths,
+  getRetainerDebtSummary,
+  isValidMonthStr,
+} from '../utils/retainers';
 import { playUserJoinedSound } from '../utils/audio';
 import { FirestoreService } from '../services/firestoreService';
 
@@ -87,7 +93,7 @@ interface StudioContextType {
   updateProject: (id: string, projectData: Partial<Project>) => void;
   deleteProject: (id: string) => void;
   toggleDeliverable: (projectId: string, deliverableId: string) => void;
-  recordPayment: (projectId: string, amount: number, method: string, notes?: string) => void;
+  recordPayment: (projectId: string, amount: number, method: string, notes?: string, billingMonth?: string) => void;
   toggleMonthlyPayment: (projectId: string, monthYear: string) => void;
 
   // Budgets
@@ -962,13 +968,15 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     FirestoreService.saveProject(updated);
   }, [projects, currentUser]);
 
-  const recordPayment = useCallback((projectId: string, amount: number, method: string, notes?: string) => {
+  const recordPayment = useCallback((projectId: string, amount: number, method: string, notes?: string, billingMonth?: string) => {
     const p = projects.find(proj => proj.id === projectId);
     if (!p) return;
 
     const newPaid = (Number(p.paidAmount) || 0) + amount;
     const todayStr = getLocalDateStr();
     const currentMonth = getLocalMonthStr();
+    const validBillingMonth = isValidMonthStr(billingMonth) ? billingMonth.trim() : undefined;
+
     const newRecord = {
       id: generateId('pay'),
       date: todayStr,
@@ -976,30 +984,66 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       method,
       notes: notes || '',
       recordedBy: currentUser.name,
+      ...(validBillingMonth ? { billingMonth: validBillingMonth } : {}),
     };
-    const isCompleted = p.totalAmount > 0 ? newPaid >= p.totalAmount : true;
-    const newStatus =
-      p.type === 'mantenimiento'
-        ? isCompleted
-          ? 'al_dia'
-          : newPaid > 0
-          ? 'parcial'
-          : p.paymentStatus
-        : isCompleted
-        ? 'pagado'
-        : newPaid > 0
-        ? 'parcial'
-        : p.paymentStatus;
+
+    const nextHistory = [newRecord, ...(p.paymentsHistory || [])];
+    const currentPaidMonths = getProjectPaidMonths(p);
+    let nextPaidMonths = [...currentPaidMonths];
+
+    if ((p.type === 'mantenimiento' || p.type === 'hibrido') && validBillingMonth) {
+      const monthPaidSum = nextHistory
+        .filter(r => r.billingMonth === validBillingMonth)
+        .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+      const monthlyFee = Number(p.totalAmount) || 0;
+      if (p.type === 'mantenimiento') {
+        if (monthlyFee === 0 || monthPaidSum >= monthlyFee) {
+          if (!nextPaidMonths.includes(validBillingMonth)) {
+            nextPaidMonths = [...nextPaidMonths, validBillingMonth].sort();
+          }
+        }
+      } else if (!nextPaidMonths.includes(validBillingMonth)) {
+        nextPaidMonths = [...nextPaidMonths, validBillingMonth].sort();
+      }
+    } else if (p.type === 'mantenimiento' && p.totalAmount > 0 && amount >= p.totalAmount) {
+      if (!nextPaidMonths.includes(currentMonth)) {
+        nextPaidMonths = [...nextPaidMonths, currentMonth].sort();
+      }
+    }
+
+    const nextLastMonthlyDate =
+      nextPaidMonths.length > 0 ? nextPaidMonths[nextPaidMonths.length - 1] : p.lastMonthlyPaymentDate;
+
+    let newStatus = p.paymentStatus;
+    if (p.type === 'mantenimiento') {
+      const summary = getRetainerDebtSummary({
+        ...p,
+        paidMonths: nextPaidMonths,
+        lastMonthlyPaymentDate: nextLastMonthlyDate,
+        paymentsHistory: nextHistory,
+      });
+      if (summary.owedMonths.length === 0) {
+        newStatus = 'al_dia';
+      } else if (validBillingMonth && amount < (Number(p.totalAmount) || 0)) {
+        newStatus = 'parcial';
+      } else {
+        newStatus = summary.overdueMonths.length > 0 ? 'en_mora' : 'pendiente';
+      }
+    } else {
+      const isCompleted = p.totalAmount > 0 ? newPaid >= p.totalAmount : true;
+      newStatus = isCompleted ? 'pagado' : newPaid > 0 ? 'parcial' : p.paymentStatus;
+    }
 
     const updated: Project = {
       ...p,
       paidAmount: newPaid,
       paymentStatus: newStatus as Project['paymentStatus'],
+      paidMonths: p.type === 'mantenimiento' || p.type === 'hibrido' ? nextPaidMonths : p.paidMonths,
       lastMonthlyPaymentDate:
-        p.type === 'mantenimiento' && isCompleted
-          ? currentMonth
+        p.type === 'mantenimiento' || p.type === 'hibrido'
+          ? nextLastMonthlyDate
           : p.lastMonthlyPaymentDate,
-      paymentsHistory: [newRecord, ...(p.paymentsHistory || [])],
+      paymentsHistory: nextHistory,
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser.name,
     };
@@ -1009,20 +1053,52 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return next;
     });
     FirestoreService.saveProject(updated);
-    addAuditLog('registró pago', 'proyecto', projectId, `Registró pago por $ ${amount.toLocaleString('es-AR')}`);
+    addAuditLog(
+      'registró pago',
+      'proyecto',
+      projectId,
+      `Registró pago por $ ${amount.toLocaleString('es-AR')}${validBillingMonth ? ` (${formatMonthShortAR(validBillingMonth)})` : ''}`
+    );
   }, [projects, currentUser, addAuditLog]);
 
   const toggleMonthlyPayment = useCallback((projectId: string, monthYear: string) => {
     const p = projects.find(proj => proj.id === projectId);
-    if (!p) return;
+    if (!p || !isValidMonthStr(monthYear)) return;
 
-    const isCurrentlyPaidForMonth = p.lastMonthlyPaymentDate === monthYear;
-    const nextLastDate = isCurrentlyPaidForMonth ? '' : monthYear;
-    const nextStatus = isCurrentlyPaidForMonth ? 'pendiente' : 'al_dia';
+    const currentPaidMonths = getProjectPaidMonths(p);
+    const isCurrentlyPaidForMonth = currentPaidMonths.includes(monthYear);
+
+    const nextPaidMonths = isCurrentlyPaidForMonth
+      ? currentPaidMonths.filter(m => m !== monthYear)
+      : [...currentPaidMonths, monthYear].sort();
+
+    // Keep paymentsHistory aligned if unmarking a month that had billingMonth entries
+    const nextHistory = isCurrentlyPaidForMonth
+      ? (p.paymentsHistory || []).filter(r => r.billingMonth !== monthYear)
+      : p.paymentsHistory || [];
+
+    const nextLastDate =
+      nextPaidMonths.length > 0 ? nextPaidMonths[nextPaidMonths.length - 1] : '';
+
+    const summary = getRetainerDebtSummary({
+      ...p,
+      paidMonths: nextPaidMonths,
+      lastMonthlyPaymentDate: nextLastDate,
+      paymentsHistory: nextHistory,
+    });
+
+    const nextStatus =
+      summary.owedMonths.length === 0
+        ? 'al_dia'
+        : summary.overdueMonths.length > 0
+        ? 'en_mora'
+        : 'pendiente';
 
     const updated: Project = {
       ...p,
+      paidMonths: nextPaidMonths,
       lastMonthlyPaymentDate: nextLastDate,
+      paymentsHistory: nextHistory,
       paymentStatus: nextStatus as Project['paymentStatus'],
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser.name,
@@ -1033,7 +1109,13 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return next;
     });
     FirestoreService.saveProject(updated);
-  }, [projects, currentUser]);
+    addAuditLog(
+      'registró pago',
+      'abono',
+      projectId,
+      `${isCurrentlyPaidForMonth ? 'Desmarcó' : 'Marcó como abonado'} ${formatMonthShortAR(monthYear)} en "${p.title}"`
+    );
+  }, [projects, currentUser, addAuditLog]);
 
   // BUDGETS CRUD
   const addBudget = useCallback((budgetData: Omit<Budget, 'id' | 'number' | 'createdAt' | 'createdBy' | 'updatedAt' | 'updatedBy'>): Budget => {

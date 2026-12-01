@@ -3,6 +3,13 @@ import { useStudio } from '../context/StudioContext';
 import { PostItColor } from '../types';
 import { formatARS, formatDateAR, getDeadlineBadge, getLocalMonthStr, toLocalDateStr, toLocalMonthStr } from '../utils/currency';
 import {
+  formatMonthFullAR,
+  formatMonthShortAR,
+  getProjectPaidMonths,
+  getRetainerDebtSummary,
+  getSelectableRetainerMonths,
+} from '../utils/retainers';
+import {
   FolderKanban,
   Repeat,
   DollarSign,
@@ -80,17 +87,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     updateClient(clientId, { hostAlertDismissedYear: currentYear });
   };
 
-  // Overdue Monthly Retainers Logic (Abonos Vencidos)
+  // Overdue Monthly Retainers Logic (Abonos Vencidos / Meses Adeudados)
   const globalRetainers = projects.filter(
-    p => p.type === 'mantenimiento' || p.type === 'hibrido'
+    p => (p.type === 'mantenimiento' || p.type === 'hibrido') && p.status !== 'pausado'
   );
-  
-  const overdueRetainers = globalRetainers.filter(ret => {
-    const isPaidThisMonth = ret.lastMonthlyPaymentDate === globalCurrentMonthStr;
-    const billingDay = ret.monthlyBillingDay || 15;
-    // Overdue if not paid this month AND today's date is strictly greater than the limit day
-    return !isPaidThisMonth && currentDay > billingDay;
-  });
+
+  const overdueRetainers = globalRetainers
+    .map(ret => ({
+      project: ret,
+      debt: getRetainerDebtSummary(ret, globalCurrentMonthStr, currentDay),
+    }))
+    .filter(item => item.debt.overdueMonths.length > 0);
 
   // Quick note input state
   const [showQuickNoteForm, setShowQuickNoteForm] = useState(false);
@@ -117,12 +124,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (curr.type === 'proyecto' || curr.type === 'hibrido') {
       return acc + Math.max(0, (Number(curr.totalAmount) || 0) - (Number(curr.paidAmount) || 0));
     } else {
-      if (curr.lastMonthlyPaymentDate !== globalCurrentMonthStr) {
-        const partialPaid =
-          curr.paidAmount > 0 && curr.paidAmount < curr.totalAmount ? Number(curr.paidAmount) : 0;
-        return acc + Math.max(0, (Number(curr.totalAmount) || 0) - partialPaid);
-      }
-      return acc;
+      const debt = getRetainerDebtSummary(curr, globalCurrentMonthStr, currentDay);
+      if (debt.owedMonths.length === 0) return acc;
+      const monthlyFee = Number(curr.totalAmount) || 0;
+      const partialForOwed = (curr.paymentsHistory || [])
+        .filter(r => r.billingMonth && debt.owedMonths.includes(r.billingMonth))
+        .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+      return acc + Math.max(0, debt.owedMonths.length * monthlyFee - partialForOwed);
     }
   }, 0);
 
@@ -162,9 +170,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     projects.forEach(p => {
       const history = p.paymentsHistory || [];
-      const monthlyRecords = history.filter(
-        r => toLocalMonthStr(r.date) === monthStr && (Number(r.amount) || 0) > 0
-      );
+      const paidMonthsList = getProjectPaidMonths(p);
+      const monthlyRecords = history.filter(r => {
+        const targetMonth = r.billingMonth || toLocalMonthStr(r.date);
+        return targetMonth === monthStr && (Number(r.amount) || 0) > 0;
+      });
       const totalRecordedInHistory = history.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
       const paidAmountNum = Number(p.paidAmount) || 0;
       const unrecordedPaid = Math.max(0, paidAmountNum - totalRecordedInHistory);
@@ -215,7 +225,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         // If hybrid project was marked paid via the monthly retainer toggle with no punctual paidAmount
         if (
           p.type === 'hibrido' &&
-          p.lastMonthlyPaymentDate === monthStr &&
+          paidMonthsList.includes(monthStr) &&
           monthlyRecords.length === 0 &&
           paidAmountNum === 0
         ) {
@@ -251,7 +261,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             });
           });
 
-          if (unrecordedPaid > 0 && unrecordedMonth === monthStr) {
+          if (unrecordedPaid > 0 && unrecordedMonth === monthStr && history.length === 0) {
             retainersCollected += unrecordedPaid;
             paymentItems.push({
               id: `${p.id}-unrec-${monthStr}`,
@@ -267,7 +277,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : 'Abono Mensual',
             });
           }
-        } else if (p.lastMonthlyPaymentDate === monthStr) {
+        } else if (paidMonthsList.includes(monthStr)) {
           const retAmt = Number(p.totalAmount) || 0;
           retainersCollected += retAmt;
           paymentItems.push({
@@ -384,27 +394,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Activity className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-sm text-rose-100">Abonos Pendientes de Cobro</h3>
+              <h3 className="font-bold text-sm text-rose-100">Abonos con Meses Adeudados</h3>
               <p className="text-xs text-rose-300 mt-0.5">
-                Hay {overdueRetainers.length} abono{overdueRetainers.length > 1 ? 's' : ''} mensual{overdueRetainers.length > 1 ? 'es' : ''} vencido{overdueRetainers.length > 1 ? 's' : ''} este mes.
+                Hay {overdueRetainers.length} abono{overdueRetainers.length > 1 ? 's' : ''} mensual{overdueRetainers.length > 1 ? 'es' : ''} con meses vencidos pendientes de cobro.
               </p>
             </div>
           </div>
           <div className="flex flex-col gap-2 w-full md:w-auto">
-            {overdueRetainers.map(ret => (
-              <div key={ret.id} className="flex items-center justify-between bg-rose-950/60 px-3 py-2 rounded-lg border border-rose-900/50 gap-4">
+            {overdueRetainers.map(({ project: ret, debt }) => (
+              <div key={ret.id} className="flex flex-col sm:flex-row sm:items-center justify-between bg-rose-950/60 px-3 py-2 rounded-lg border border-rose-900/50 gap-3">
                 <div className="flex flex-col">
-                  <span className="font-bold text-xs text-rose-100">{ret.clientName}</span>
+                  <span className="font-bold text-xs text-rose-100">
+                    {ret.clientName} — {ret.title}
+                  </span>
                   <span className="text-[10px] text-rose-300">
-                    Día límite: {ret.monthlyBillingDay || 15} - {formatARS(ret.totalAmount)}
+                    Adeuda: {debt.overdueMonths.map(formatMonthShortAR).join(', ')} ({formatARS(debt.overdueMonths.length * (ret.totalAmount || 0))})
                   </span>
                 </div>
-                <button
-                  onClick={() => toggleMonthlyPayment(ret.id, globalCurrentMonthStr)}
-                  className="px-2.5 py-1 bg-rose-800 hover:bg-rose-700 text-white rounded border border-rose-700/50 transition-colors text-[10px] font-bold whitespace-nowrap"
-                >
-                  Marcar Cobrado
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {debt.overdueMonths.map(mStr => (
+                    <button
+                      key={mStr}
+                      onClick={() => toggleMonthlyPayment(ret.id, mStr)}
+                      className="px-2.5 py-1 bg-rose-800 hover:bg-rose-700 text-white rounded border border-rose-700/50 transition-colors text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Cobrar {formatMonthShortAR(mStr)}
+                    </button>
+                  ))}
+                </div>
               </div>
             ))}
           </div>
@@ -612,10 +629,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     tableProjects.map(proj => {
                       const badge = getDeadlineBadge(proj.deliveryDate, proj.status);
                       const isRetainer = proj.type === 'mantenimiento';
+                      const retainerSummary = isRetainer
+                        ? getRetainerDebtSummary(proj, currentMonthStr, currentDay)
+                        : null;
                       const isPaid =
                         !isRetainer
                           ? proj.paymentStatus === 'pagado' || (proj.totalAmount > 0 && proj.paidAmount >= proj.totalAmount)
-                          : proj.lastMonthlyPaymentDate === currentMonthStr;
+                          : retainerSummary ? retainerSummary.owedMonths.length === 0 : false;
 
                       const hasPartialPayment =
                         !isRetainer &&
@@ -655,16 +675,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             </span>
                           </td>
                           <td className="py-2.5 whitespace-nowrap">
-                            {isRetainer ? (
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
-                                  isPaid
-                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                                    : 'bg-amber-950 text-amber-300 border border-amber-800'
-                                }`}
-                              >
-                                {isPaid ? 'AL DÍA' : 'PENDIENTE'}
-                              </span>
+                            {isRetainer && retainerSummary ? (
+                              <div className="inline-flex flex-col items-start gap-0.5">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                                    isPaid
+                                      ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                      : retainerSummary.overdueMonths.length > 0
+                                      ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                                      : 'bg-amber-950 text-amber-300 border border-amber-800'
+                                  }`}
+                                >
+                                  {isPaid
+                                    ? 'AL DÍA'
+                                    : `ADEUDA ${retainerSummary.owedMonths.length} ${retainerSummary.owedMonths.length === 1 ? 'MES' : 'MESES'}`}
+                                </span>
+                                {!isPaid && (
+                                  <span className="text-[9px] text-rose-300/90 font-medium">
+                                    {retainerSummary.owedMonths.map(formatMonthShortAR).join(', ')}
+                                  </span>
+                                )}
+                              </div>
                             ) : hasPartialPayment ? (
                               <div className="inline-flex flex-col items-start">
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider bg-cyan-950/80 text-cyan-300 border border-cyan-700">
@@ -1043,7 +1074,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </span>
         </div>
         <p className="text-xs text-[#888888] mb-4">
-          Hacé clic sobre el estado para registrar el pago del abono correspondiente al mes actual.
+          Visualizá los meses adeudados de cada abono y seleccioná qué mes fue abonado (clic para marcar o desmarcar).
         </p>
 
         <div className="overflow-x-auto">
@@ -1051,9 +1082,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <thead>
               <tr className="border-b border-[#777777]/15 text-[#777777]">
                 <th className="pb-2 font-semibold">CLIENTE / SERVICIO</th>
-                <th className="pb-2 font-semibold">DÍA DE COBRO</th>
                 <th className="pb-2 font-semibold">VALOR MENSUAL</th>
-                <th className="pb-2 font-semibold text-right">ESTADO DEL MES</th>
+                <th className="pb-2 font-semibold">MESES ADEUDADOS</th>
+                <th className="pb-2 font-semibold text-right">SELECCIONAR MES ABONADO</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#777777]/10">
@@ -1076,36 +1107,105 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </tr>
               ) : (
                 retainers.map(ret => {
-                  const isPaidThisMonth = ret.lastMonthlyPaymentDate === currentMonthStr;
-                  const isOverdue = !isPaidThisMonth && currentDay > (ret.monthlyBillingDay || 15);
+                  const debt = getRetainerDebtSummary(ret, currentMonthStr, currentDay);
+                  const selectableMonths = getSelectableRetainerMonths(ret.startDate, debt.paidMonths, currentMonthStr);
+                  // Show owed months + current month as quick chips (up to 4 most relevant)
+                  const quickMonthsSet = new Set<string>([
+                    ...debt.owedMonths,
+                    currentMonthStr,
+                    ...debt.paidMonths.slice(-2),
+                  ]);
+                  const quickMonths = Array.from(quickMonthsSet).sort().slice(-4);
+
                   return (
                     <tr key={ret.id} className="hover:bg-[#272727] transition-colors">
-                      <td className="py-2.5 pr-2">
+                      <td className="py-3 pr-2">
                         <div className="flex items-center gap-2">
                           <div className="font-bold text-white">{ret.clientName}</div>
-                          {isOverdue && (
-                            <span className="bg-rose-900/60 text-rose-300 border border-rose-700/50 px-1.5 py-0.5 rounded text-[9px] uppercase font-bold">Vencido</span>
+                          {debt.overdueMonths.length > 0 && (
+                            <span className="bg-rose-900/60 text-rose-300 border border-rose-700/50 px-1.5 py-0.5 rounded text-[9px] uppercase font-bold">
+                              Vencido
+                            </span>
                           )}
                         </div>
                         <div className="text-[#888888] truncate max-w-xs">{ret.title}</div>
+                        <div className="text-[10px] text-[#666666] mt-0.5">
+                          Día límite: {ret.monthlyBillingDay || 15} de c/mes
+                        </div>
                       </td>
-                      <td className="py-2.5 text-[#aaaaaa]">
-                        Día {ret.monthlyBillingDay || 15} de c/mes
-                      </td>
-                      <td className="py-2.5 font-bold font-mono text-white">
+                      <td className="py-3 font-bold font-mono text-white whitespace-nowrap">
                         {formatARS(ret.totalAmount)}
                       </td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          onClick={() => toggleMonthlyPayment(ret.id, currentMonthStr)}
-                          className={`px-3 py-1 rounded-full text-xs font-bold transition-all shadow-xs cursor-pointer ${
-                            isPaidThisMonth
-                              ? 'bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900'
-                              : 'bg-rose-950 text-rose-300 border border-rose-800 hover:bg-rose-900'
-                          }`}
-                        >
-                          {isPaidThisMonth ? '✓ Cobrado este mes' : '✕ Pendiente de cobro'}
-                        </button>
+                      <td className="py-3 pr-2">
+                        {debt.owedMonths.length === 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-950/70 text-emerald-300 border border-emerald-800/70">
+                            ✓ Al día
+                          </span>
+                        ) : (
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="text-[11px] font-bold text-rose-300">
+                              Adeuda {debt.owedMonths.length} {debt.owedMonths.length === 1 ? 'mes' : 'meses'} ({formatARS(debt.owedMonths.length * (ret.totalAmount || 0))})
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {debt.owedMonths.map(mStr => (
+                                <span
+                                  key={mStr}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-950/70 text-rose-300 border border-rose-800/60"
+                                >
+                                  {formatMonthShortAR(mStr)}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {quickMonths.map(mStr => {
+                            const isPaidM = debt.paidMonths.includes(mStr);
+                            return (
+                              <button
+                                key={mStr}
+                                type="button"
+                                onClick={() => toggleMonthlyPayment(ret.id, mStr)}
+                                title={
+                                  isPaidM
+                                    ? `${formatMonthFullAR(mStr)}: Abonado (clic para desmarcar)`
+                                    : `${formatMonthFullAR(mStr)}: Pendiente (clic para marcar abonado)`
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all shadow-xs cursor-pointer ${
+                                  isPaidM
+                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900'
+                                    : 'bg-rose-950/80 text-rose-300 border border-rose-800 hover:bg-rose-900'
+                                }`}
+                              >
+                                {isPaidM ? '✓' : '✕'} {formatMonthShortAR(mStr)}
+                              </button>
+                            );
+                          })}
+
+                          <select
+                            value=""
+                            onChange={e => {
+                              if (e.target.value) {
+                                toggleMonthlyPayment(ret.id, e.target.value);
+                              }
+                            }}
+                            aria-label={`Seleccionar mes abonado para ${ret.clientName}`}
+                            className="bg-[#141414] border border-[#777777]/30 hover:border-[#e58e26] text-[#cccccc] text-[10px] font-semibold px-2 py-1 rounded-lg outline-none cursor-pointer"
+                          >
+                            <option value="">Otro mes...</option>
+                            {selectableMonths.map(mStr => {
+                              const isPaidM = debt.paidMonths.includes(mStr);
+                              return (
+                                <option key={mStr} value={mStr}>
+                                  {isPaidM ? '✓ ' : '• '}
+                                  {formatMonthFullAR(mStr)} {isPaidM ? '(Abonado)' : '(Pendiente)'}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
                       </td>
                     </tr>
                   );

@@ -1,7 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStudio } from '../context/StudioContext';
 import { Project, ProjectStatus, ProjectType, PaymentStatus, Deliverable } from '../types';
-import { formatARS, formatDateAR, getDeadlineBadge, generateId, parseARS, formatAmountInput, getLocalDateStr, toLocalDateStr } from '../utils/currency';
+import { formatARS, formatDateAR, getDeadlineBadge, generateId, parseARS, formatAmountInput, getLocalDateStr, getLocalMonthStr, toLocalDateStr } from '../utils/currency';
+import {
+  formatMonthFullAR,
+  formatMonthShortAR,
+  getProjectPaidMonths,
+  getRetainerDebtSummary,
+  getSelectableRetainerMonths,
+} from '../utils/retainers';
 import {
   FolderKanban,
   Plus,
@@ -60,6 +67,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     deleteProject,
     toggleDeliverable,
     recordPayment,
+    toggleMonthlyPayment,
     startEditingItem,
     stopEditingItem,
     otherEditorWarning,
@@ -86,6 +94,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [paymentAmountInput, setPaymentAmountInput] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('Transferencia Bancaria');
   const [paymentNotes, setPaymentNotes] = useState('');
+  const [paymentBillingMonth, setPaymentBillingMonth] = useState<string>(getLocalMonthStr());
 
   // Form State for Create/Edit
   const [formTitle, setFormTitle] = useState('');
@@ -98,6 +107,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [formTotalAmount, setFormTotalAmount] = useState<string>('0');
   const [formPaidAmount, setFormPaidAmount] = useState<string>('0');
   const [formMonthlyBillingDay, setFormMonthlyBillingDay] = useState<number>(15);
+  const [formPaidMonths, setFormPaidMonths] = useState<string[]>([]);
   const [formStartDate, setFormStartDate] = useState(getLocalDateStr());
   const [formDeliveryDate, setFormDeliveryDate] = useState('');
   const [formTags, setFormTags] = useState<string>('');
@@ -140,6 +150,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setFormTotalAmount('');
     setFormPaidAmount('0');
     setFormMonthlyBillingDay(15);
+    setFormPaidMonths([]);
     setFormStartDate(getLocalDateStr());
 
     const defaultDelivery = new Date();
@@ -167,6 +178,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setFormTotalAmount(formatAmountInput(project.totalAmount));
     setFormPaidAmount(formatAmountInput(project.paidAmount));
     setFormMonthlyBillingDay(project.monthlyBillingDay || 15);
+    setFormPaidMonths(getProjectPaidMonths(project));
     setFormStartDate(project.startDate);
     setFormDeliveryDate(project.deliveryDate || '');
     setFormTags(project.tags ? project.tags.join(', ') : '');
@@ -295,6 +307,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         nextHistory = trimmed.reverse();
       }
 
+      const sortedPaidMonths =
+        formType === 'mantenimiento' || formType === 'hibrido'
+          ? [...new Set(formPaidMonths)].sort()
+          : undefined;
+
       updateProject(editingProject.id, {
         title: formTitle,
         description: formDescription,
@@ -309,6 +326,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           formType === 'mantenimiento' || formType === 'hibrido'
             ? Number(formMonthlyBillingDay)
             : undefined,
+        paidMonths: sortedPaidMonths,
+        lastMonthlyPaymentDate:
+          sortedPaidMonths && sortedPaidMonths.length > 0
+            ? sortedPaidMonths[sortedPaidMonths.length - 1]
+            : sortedPaidMonths
+            ? ''
+            : editingProject.lastMonthlyPaymentDate,
         startDate: formStartDate,
         deliveryDate: formDeliveryDate,
         tags,
@@ -316,6 +340,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         paymentsHistory: nextHistory,
       });
     } else {
+      const sortedPaidMonths =
+        formType === 'mantenimiento' || formType === 'hibrido'
+          ? [...new Set(formPaidMonths)].sort()
+          : undefined;
+
       addProject({
         title: formTitle,
         description: formDescription,
@@ -329,6 +358,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         monthlyBillingDay:
           formType === 'mantenimiento' || formType === 'hibrido'
             ? Number(formMonthlyBillingDay)
+            : undefined,
+        paidMonths: sortedPaidMonths,
+        lastMonthlyPaymentDate:
+          sortedPaidMonths && sortedPaidMonths.length > 0
+            ? sortedPaidMonths[sortedPaidMonths.length - 1]
             : undefined,
         startDate: formStartDate,
         deliveryDate: formDeliveryDate,
@@ -344,6 +378,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   method: 'Transferencia Bancaria',
                   notes: 'Pago inicial registrado al crear proyecto',
                   recordedBy: currentUser.name,
+                  ...(sortedPaidMonths && sortedPaidMonths.length > 0
+                    ? { billingMonth: sortedPaidMonths[sortedPaidMonths.length - 1] }
+                    : {}),
                 },
               ]
             : [],
@@ -389,8 +426,21 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     const project = projects.find(p => p.id === projectId);
     if (!project) return;
     setPaymentModalProjectId(projectId);
-    const remaining = Math.max(0, project.totalAmount - project.paidAmount);
-    setPaymentAmountInput(remaining > 0 ? formatAmountInput(remaining) : '');
+
+    if (project.type === 'mantenimiento') {
+      const debt = getRetainerDebtSummary(project);
+      setPaymentBillingMonth(debt.owedMonths[0] || getLocalMonthStr());
+      setPaymentAmountInput(project.totalAmount > 0 ? formatAmountInput(project.totalAmount) : '');
+    } else if (project.type === 'hibrido') {
+      const debt = getRetainerDebtSummary(project);
+      setPaymentBillingMonth(debt.owedMonths[0] || getLocalMonthStr());
+      const remaining = Math.max(0, project.totalAmount - project.paidAmount);
+      setPaymentAmountInput(remaining > 0 ? formatAmountInput(remaining) : '');
+    } else {
+      setPaymentBillingMonth(getLocalMonthStr());
+      const remaining = Math.max(0, project.totalAmount - project.paidAmount);
+      setPaymentAmountInput(remaining > 0 ? formatAmountInput(remaining) : '');
+    }
     setPaymentNotes('');
   };
 
@@ -400,7 +450,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     const amount = parseARS(paymentAmountInput);
     if (amount <= 0) return;
 
-    recordPayment(paymentModalProjectId, amount, paymentMethod, paymentNotes);
+    const targetProject = projects.find(p => p.id === paymentModalProjectId);
+    const billingMonthToSend =
+      targetProject && (targetProject.type === 'mantenimiento' || targetProject.type === 'hibrido')
+        ? paymentBillingMonth
+        : undefined;
+
+    recordPayment(paymentModalProjectId, amount, paymentMethod, paymentNotes, billingMonthToSend);
     confetti({
       particleCount: 45,
       spread: 70,
@@ -636,7 +692,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           ) : (
             filteredProjects.map(project => {
               const deadline = getDeadlineBadge(project.deliveryDate, project.status);
-              const pendingBal = Math.max(0, project.totalAmount - project.paidAmount);
+              const isSubscription = project.type === 'mantenimiento' || project.type === 'hibrido';
+              const retainerDebt = isSubscription ? getRetainerDebtSummary(project) : null;
+              const pendingBal =
+                project.type === 'mantenimiento' && retainerDebt
+                  ? retainerDebt.owedMonths.length * (Number(project.totalAmount) || 0)
+                  : Math.max(0, project.totalAmount - project.paidAmount);
               const completedDel = project.deliverables.filter(d => d.done).length;
               const totalDel = project.deliverables.length;
               const percentDel = totalDel > 0 ? Math.round((completedDel / totalDel) * 100) : 0;
@@ -841,15 +902,82 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         </div>
 
                         <div className="bg-[#141414] p-3 rounded-xl border border-amber-900/30">
-                          <span className="text-[10px] text-amber-400 uppercase font-bold block">Saldo Pendiente</span>
+                          <span className="text-[10px] text-amber-400 uppercase font-bold block">
+                            {project.type === 'mantenimiento' ? 'Meses Adeudados' : 'Saldo Pendiente'}
+                          </span>
                           <span className="text-sm font-bold text-amber-400 font-mono">
                             {formatARS(pendingBal)}
                           </span>
                           <span className="text-[10px] text-[#777777] block mt-0.5">
-                            {pendingBal === 0 ? 'Saldado completamente' : 'Resta cobrar'}
+                            {project.type === 'mantenimiento' && retainerDebt
+                              ? retainerDebt.owedMonths.length === 0
+                                ? 'Al día — Sin meses adeudados'
+                                : `Adeuda ${retainerDebt.owedMonths.length} ${retainerDebt.owedMonths.length === 1 ? 'mes' : 'meses'}: ${retainerDebt.owedMonths.map(formatMonthShortAR).join(', ')}`
+                              : pendingBal === 0
+                              ? 'Saldado completamente'
+                              : 'Resta cobrar'}
                           </span>
                         </div>
                       </div>
+
+                      {/* Monthly Subscription Paid / Owed Months Interactive Strip */}
+                      {isSubscription && retainerDebt && (
+                        <div className="bg-[#141414] p-3.5 rounded-xl border border-[#777777]/20 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Repeat className="w-3.5 h-3.5 text-[#e58e26]" />
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-white">
+                                Control de Meses Abonados
+                              </span>
+                            </div>
+                            {retainerDebt.owedMonths.length > 0 ? (
+                              <span className="text-[11px] font-bold text-rose-300 bg-rose-950/60 border border-rose-800/60 px-2.5 py-0.5 rounded-full">
+                                Adeuda: {retainerDebt.owedMonths.map(formatMonthShortAR).join(' • ')}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-800/60 px-2.5 py-0.5 rounded-full">
+                                ✓ Abono al día
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {getSelectableRetainerMonths(project.startDate, retainerDebt.paidMonths).map(monthStr => {
+                              const isMonthPaid = retainerDebt.paidMonths.includes(monthStr);
+                              const isOwed = retainerDebt.owedMonths.includes(monthStr);
+                              const isOverdue = retainerDebt.overdueMonths.includes(monthStr);
+
+                              return (
+                                <button
+                                  key={monthStr}
+                                  type="button"
+                                  onClick={() => toggleMonthlyPayment(project.id, monthStr)}
+                                  title={
+                                    isMonthPaid
+                                      ? `${formatMonthFullAR(monthStr)}: Abonado (clic para desmarcar)`
+                                      : `${formatMonthFullAR(monthStr)}: Pendiente / Adeudado (clic para marcar abonado)`
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                    isMonthPaid
+                                      ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/70 hover:bg-emerald-900/70'
+                                      : isOverdue
+                                      ? 'bg-rose-950/70 text-rose-300 border-rose-700/70 hover:bg-rose-900/70'
+                                      : isOwed
+                                      ? 'bg-amber-950/70 text-amber-300 border-amber-700/70 hover:bg-amber-900/70'
+                                      : 'bg-[#202020] text-[#888888] border-[#777777]/25 hover:text-white hover:border-[#e58e26]/50'
+                                  }`}
+                                >
+                                  <span>{isMonthPaid ? '✓' : isOwed ? '!' : '•'}</span>
+                                  <span>{formatMonthShortAR(monthStr)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-[#777777]">
+                            Hacé clic sobre un mes para marcarlo como abonado o adeudado.
+                          </p>
+                        </div>
+                      )}
 
                       {/* Tags & Payment History Details */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 text-xs">
@@ -1208,6 +1336,110 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 )}
               </div>
 
+              {/* Monthly Subscription Selector: Paid Months & Owed Months */}
+              {(formType === 'mantenimiento' || formType === 'hibrido') && (() => {
+                const modalDebt = getRetainerDebtSummary({
+                  startDate: formStartDate,
+                  createdAt: editingProject?.createdAt || '',
+                  paidMonths: formPaidMonths,
+                  lastMonthlyPaymentDate: formPaidMonths[formPaidMonths.length - 1] || '',
+                  paymentsHistory: editingProject?.paymentsHistory || [],
+                  totalAmount: parseARS(formTotalAmount),
+                  monthlyBillingDay: Number(formMonthlyBillingDay) || 15,
+                  status: formStatus,
+                });
+                const monthOptions = getSelectableRetainerMonths(formStartDate, formPaidMonths);
+
+                const handleToggleFormMonth = (mStr: string) => {
+                  const exists = formPaidMonths.includes(mStr);
+                  const nextPaidMonths = exists
+                    ? formPaidMonths.filter(m => m !== mStr)
+                    : [...formPaidMonths, mStr].sort();
+                  setFormPaidMonths(nextPaidMonths);
+
+                  if (formType === 'mantenimiento') {
+                    const nextDebt = getRetainerDebtSummary({
+                      startDate: formStartDate,
+                      createdAt: editingProject?.createdAt || '',
+                      paidMonths: nextPaidMonths,
+                      lastMonthlyPaymentDate: nextPaidMonths[nextPaidMonths.length - 1] || '',
+                      paymentsHistory: editingProject?.paymentsHistory || [],
+                      totalAmount: parseARS(formTotalAmount),
+                      monthlyBillingDay: Number(formMonthlyBillingDay) || 15,
+                      status: formStatus,
+                    });
+                    if (nextDebt.owedMonths.length === 0) {
+                      setFormPaymentStatus('al_dia');
+                    } else if (nextDebt.overdueMonths.length > 0) {
+                      setFormPaymentStatus('en_mora');
+                    } else {
+                      setFormPaymentStatus('pendiente');
+                    }
+                  }
+                };
+
+                return (
+                  <div className="bg-[#141414] p-4 rounded-2xl border border-[#e58e26]/30 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-[#e58e26] uppercase tracking-wider">
+                          Seleccionar Mes Abonado y Meses Adeudados
+                        </label>
+                        <p className="text-[11px] text-[#888888] mt-0.5">
+                          Marcá los meses ya cobrados del abono. Los meses vencidos sin marcar figuran como adeudados.
+                        </p>
+                      </div>
+                      {modalDebt.owedMonths.length > 0 ? (
+                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-rose-950/70 text-rose-300 border border-rose-800/70 whitespace-nowrap self-start">
+                          Adeuda {modalDebt.owedMonths.length} {modalDebt.owedMonths.length === 1 ? 'mes' : 'meses'}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-emerald-950/70 text-emerald-300 border border-emerald-800/70 whitespace-nowrap self-start">
+                          ✓ Al día
+                        </span>
+                      )}
+                    </div>
+
+                    {modalDebt.owedMonths.length > 0 && (
+                      <div className="text-xs bg-rose-950/30 border border-rose-800/40 rounded-xl px-3 py-2 text-rose-200">
+                        <strong className="text-rose-300">Meses que se adeudan:</strong>{' '}
+                        {modalDebt.owedMonths.map(formatMonthFullAR).join(', ')}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      {monthOptions.map(mStr => {
+                        const isPaidM = modalDebt.paidMonths.includes(mStr);
+                        const isOwedM = modalDebt.owedMonths.includes(mStr);
+                        const isOverdueM = modalDebt.overdueMonths.includes(mStr);
+
+                        return (
+                          <button
+                            key={mStr}
+                            type="button"
+                            onClick={() => handleToggleFormMonth(mStr)}
+                            className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                              isPaidM
+                                ? 'bg-emerald-950/70 text-emerald-300 border-emerald-600/70 shadow-xs'
+                                : isOverdueM
+                                ? 'bg-rose-950/60 text-rose-300 border-rose-700/70 hover:bg-rose-900/60'
+                                : isOwedM
+                                ? 'bg-amber-950/60 text-amber-300 border-amber-700/70 hover:bg-amber-900/60'
+                                : 'bg-[#202020] text-[#888888] border-[#777777]/25 hover:text-white hover:border-[#e58e26]/50'
+                            }`}
+                          >
+                            <span>{formatMonthShortAR(mStr)}</span>
+                            <span className="text-[9px] uppercase tracking-wider opacity-85">
+                              {isPaidM ? '✓ Abonado' : isOverdueM ? 'Adeudado' : isOwedM ? 'Pendiente' : 'Adelanto'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Dates */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1345,6 +1577,59 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveQuickPayment} className="space-y-4">
+              {(() => {
+                const modalProj = projects.find(p => p.id === paymentModalProjectId);
+                if (!modalProj || (modalProj.type !== 'mantenimiento' && modalProj.type !== 'hibrido')) {
+                  return null;
+                }
+                const debt = getRetainerDebtSummary(modalProj);
+                const monthOptions = getSelectableRetainerMonths(modalProj.startDate, debt.paidMonths);
+
+                return (
+                  <div className="space-y-2.5 p-3.5 bg-[#141414] rounded-2xl border border-[#777777]/25">
+                    {debt.owedMonths.length > 0 ? (
+                      <div className="text-[11px] bg-rose-950/40 border border-rose-800/50 rounded-xl px-3 py-2 text-rose-200">
+                        <strong className="text-rose-300 block">
+                          Meses que se adeudan ({debt.owedMonths.length}):
+                        </strong>
+                        <span>{debt.owedMonths.map(formatMonthFullAR).join(' • ')}</span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] bg-emerald-950/40 border border-emerald-800/50 rounded-xl px-3 py-2 text-emerald-300 font-semibold">
+                        ✓ El abono se encuentra al día hasta este mes.
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-bold text-[#e58e26] uppercase tracking-wider mb-1.5">
+                        Mes Abonado (Período) *
+                      </label>
+                      <select
+                        value={paymentBillingMonth}
+                        onChange={e => setPaymentBillingMonth(e.target.value)}
+                        className="w-full bg-[#202020] border border-[#777777]/30 rounded-xl px-3 py-2 text-xs text-white font-semibold focus:outline-none focus:border-[#e58e26]"
+                      >
+                        {monthOptions.map(mStr => {
+                          const isPaidM = debt.paidMonths.includes(mStr);
+                          const isOwedM = debt.owedMonths.includes(mStr);
+                          const tag = isPaidM
+                            ? ' — Ya abonado ✓'
+                            : isOwedM
+                            ? ' — Adeudado'
+                            : '';
+                          return (
+                            <option key={mStr} value={mStr}>
+                              {formatMonthFullAR(mStr)}
+                              {tag}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="block text-xs font-bold text-[#888888] uppercase tracking-wider mb-1.5">
                   Monto a Cobrar (ARS) *

@@ -80,6 +80,7 @@ export interface PaymentRecord {
   notes?: string;
   method: string;
   recordedBy: string;
+  billingMonth?: string; // YYYY-MM (for monthly retainers/subscriptions)
 }
 
 export interface Project {
@@ -95,7 +96,8 @@ export interface Project {
   totalAmount: number; // in ARS (if 'mantenimiento', this is the monthly fee)
   paidAmount: number;
   monthlyBillingDay?: number; // 1-31 (e.g. 5th of each month for retainer)
-  lastMonthlyPaymentDate?: string; // YYYY-MM
+  lastMonthlyPaymentDate?: string; // YYYY-MM (latest paid month)
+  paidMonths?: string[]; // List of YYYY-MM months paid for monthly subscriptions
   startDate: string; // YYYY-MM-DD
   deliveryDate: string; // YYYY-MM-DD (fecha límite o de entrega de entregable)
   tags: string[];
